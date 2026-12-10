@@ -3,6 +3,7 @@ import { CLUSTER_FOCUS, PUDDLES, FIRE_POS, DRIPPERS, WATER_LEVEL, floorY } from 
 import { params } from './quality.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { ui } from './ui/store.js'
+import { LENGTH, axisAt } from './scene/corridorPath.js'
 
 // Cámara: órbita lenta alrededor del cluster con cortes a otros ángulos. El foco de la profundidad de campo es
 // siempre el cluster, salvo en algunos planos que empiezan enfocando otra cosa (un charco, las llamas, una
@@ -34,21 +35,36 @@ export const SHOTS = [
     focus: [V(0.15, 1.2, 0.15), V(0.15, 1.2, 0.15), 0, 1] },
   // a través de las llamas
   { dur: 11, fov: 30, range: 1.3, bokeh: 3.0,
-    ...dolly(V(FIRE_POS.x + fireDir.x * 2.3 + 0.5, 0.62, FIRE_POS.z + fireDir.z * 2.3 + 0.9), V(FIRE_POS.x + fireDir.x * 2.3 - 0.3, 0.7, FIRE_POS.z + fireDir.z * 2.3 - 0.7), V(0, 0.9, 0)),
+    ...dolly(V(FIRE_POS.x + fireDir.x * 1.5 + 0.25, 0.62, FIRE_POS.z + fireDir.z * 1.5 + 0.8), V(FIRE_POS.x + fireDir.x * 1.5 - 0.3, 0.7, FIRE_POS.z + fireDir.z * 1.5 - 0.7), V(0, 0.9, 0)),
     focus: [V(FIRE_POS.x, 0.5, FIRE_POS.z), F, 0.3, 0.55] },
   // picado: las cáusticas en el suelo
   { dur: 11, fov: 36, range: 2.0, bokeh: 2.0, ...dolly(V(-2.3, 4.3, 2.6), V(-1.5, 4.0, 3.2), V(0.15, 0.35, -0.1)) },
   // las ondas: rasante sobre el charco donde gotean tres estalactitas; sus anillos se cruzan con el fuego reflejado
   { dur: 13, fov: 30, range: 1.6, bokeh: 2.6,
-    ...dolly(V(-6.5, 0.36, -2.5), V(-6.25, 0.46, -3.5), V(-1.6, 0.4, -0.9), V(-1.2, 0.6, -0.6)),
-    focus: [V(p2.x, WATER_LEVEL, p2.z), F, 0.55, 0.82] },
+    ...dolly(V(-5.5, 0.3, -1.9), V(-5.2, 0.36, -2.9), V(-1.6, 0.4, -0.9), V(-1.2, 0.6, -0.6)),
+    focus: [V(p2.x + 0.4, WATER_LEVEL, p2.z + 0.7), F, 0.55, 0.82] },
   { dur: 15, fov: 32, range: 1.8, bokeh: 2.4, ...orbit(4.2, 1.9, 4.2, 0.4) },
+]
+
+// --- intro: sólo al cargar la página. Se entra andando por el corredor y se sale por la boca bajando la rampa
+// hasta ver el cluster.
+const lerp = (a, b, k) => a + (b - a) * k
+const S0 = 2.8, K = 0.78 // hasta K se recorre el túnel; después, la rampa
+const mouth = axisAt(LENGTH), arrive = V(-0.45, 1.72, 6.1)
+export const INTRO = [
+  { dur: 20, fov: 40, range: 3.2, bokeh: 1.8, walk: true,
+    pos: (k, o) => k < K ? axisAt(lerp(S0, LENGTH, k / K), o) : o.lerpVectors(mouth, arrive, ease((k - K) / (1 - K)) * 0.5 + (k - K) / (1 - K) * 0.5),
+    look: (k, o) => axisAt(Math.min(LENGTH, lerp(S0, LENGTH, Math.min(1, k / K)) + 3), o).lerp(F, ease(Math.min(1, Math.max(0, (k - 0.62) / 0.3)))),
+    focus: [mouth, F, 0.35, 0.6] },
 ]
 
 export function createCameraRig({ camera, post, domElement }) {
   const total = SHOTS.reduce((s, x) => s + x.dur, 0)
   const lock = params.has('shot') ? +params.get('shot') : -1
   const free = params.has('cam')
+  // ?intro=N fija un plano de la intro (pruebas); ?nointro, ?shot y ?cam la saltan
+  const lockIntro = params.has('intro') ? +params.get('intro') : -1
+  const introDur = lock >= 0 || params.has('nointro') ? 0 : INTRO.reduce((s, x) => s + x.dur, 0)
   const pos = V(0, 0, 0), look = V(0, 0, 0), fp = V(0, 0, 0), tmp = V(0, 0, 0), fwd = V(0, 0, 0)
   const state = { shot: -1 }
 
@@ -100,20 +116,24 @@ export function createCameraRig({ camera, post, domElement }) {
   }
 
   function update(time) {
-    if (free) { post.focus.value = camera.position.distanceTo(F); return }
+    if (free) { state.intro = false; state.free = true; post.focus.value = camera.position.distanceTo(F); return }
     const freeCam = ui.get().freeCam
     controls.enabled = freeCam
-    if (freeCam) { updateFree(); wasFree = true; return }
-    wasFree = false
-    let t = time % total, i = 0
-    if (lock >= 0) { i = lock % SHOTS.length; t = time % SHOTS[i].dur } else { while (t >= SHOTS[i].dur) { t -= SHOTS[i].dur; i++ } }
-    const s = SHOTS[i], k = t / s.dur
+    if (freeCam) { state.intro = false; state.free = true; updateFree(); wasFree = true; return }
+    wasFree = false; state.free = false
+    let t, i = 0, list = SHOTS
+    if (lockIntro >= 0) { list = INTRO; i = lockIntro % INTRO.length; t = time % INTRO[i].dur }
+    else if (time < introDur) { list = INTRO; t = time; while (t >= INTRO[i].dur) { t -= INTRO[i].dur; i++ } }
+    else if (lock >= 0) { i = lock % SHOTS.length; t = time % SHOTS[i].dur }
+    else { t = (time - introDur) % total; while (t >= SHOTS[i].dur) { t -= SHOTS[i].dur; i++ } }
+    const s = list[i], k = t / s.dur
     state.shot = i
     s.pos(k, pos); s.look(k, look)
 
     // cámara en mano: deriva lenta (respiración) + temblor fino, ambos muy pequeños
     const n = (f, ph) => Math.sin(time * f + ph) * 0.6 + Math.sin(time * f * 2.3 + ph * 1.7) * 0.3 + Math.sin(time * f * 5.1 + ph * 0.6) * 0.1
     pos.x += n(0.53, 1) * 0.012; pos.y += n(0.61, 2.4) * 0.01; pos.z += n(0.47, 4.1) * 0.012
+    if (s.walk) { pos.y += Math.sin(time * 10.4) * 0.016 + 0.06; pos.x += Math.sin(time * 5.2) * 0.012 } // pasos
     camera.position.copy(pos)
     camera.lookAt(look)
     camera.rotateX(n(0.71, 0.3) * 0.0028 + n(6.3, 1.1) * 0.00035)
@@ -124,6 +144,7 @@ export function createCameraRig({ camera, post, domElement }) {
     // foco: distancia a lo largo del eje de la cámara
     if (s.focus) fp.lerpVectors(s.focus[0], s.focus[1], ease(Math.min(1, Math.max(0, (k - s.focus[2]) / Math.max(1e-3, s.focus[3] - s.focus[2])))))
     else fp.copy(F)
+    state.intro = list === INTRO
     camera.getWorldDirection(fwd)
     post.focus.value = Math.max(0.3, tmp.copy(fp).sub(camera.position).dot(fwd))
     post.focalLength.value = s.range

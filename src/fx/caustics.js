@@ -3,7 +3,7 @@ import {
   Fn, If, float, vec2, vec3, int, uniform, uv, instanceIndex, positionWorld, dFdx, dFdy, abs, max, min, select, exp, log,
   normalize, dot, cross, refract, reflect, varying, varyingProperty, Discard, round, length, smoothstep, pow, clamp,
 } from 'three/tsl'
-import { readCrystal, enterHit, exitHit, qrot, qconj, crystalUniforms } from '../materials/crystal.js'
+import { readCrystal, enterHit, exitHit, qrot, qconj, crystalUniforms, crystalFx } from '../materials/crystal.js'
 import { CRYSTALS } from '../scene/crystalData.js'
 import { FLAT_RADIUS } from '../scene/layout.js'
 import { OVERLAY_LAYER, passes } from './overlay.js'
@@ -15,7 +15,11 @@ import { texture, vec4, mx_noise_float, sin } from 'three/tsl'
 // cristal (poliedro analítico: entra por una cara, sale por otra, con una reflexión interna total si hace falta),
 // aplica Fresnel, absorción por canal (el color del cristal tiñe la luz) y dispersión (un IOR por canal), y lo
 // apoya en el suelo. La energía por píxel = área del haz de origen / área de llegada (derivadas de pantalla).
-// Una rejilla instanciada por cristal y un mesh por canal R/G/B con mezcla aditiva.
+// Una rejilla instanciada por cristal y un mesh por muestra espectral con mezcla aditiva: cada longitud de onda
+// tiene su IOR y su color, y la suma de todas da blanco. Con 3 muestras sólo se separan R, G y B; con 9 el cristal
+// abre la luz blanca en un arcoíris continuo, como un prisma.
+// Reaccionan a la luz: el fuego se vuelve a trazar cada pocos frames desde la posición viva de la llama, el hada
+// es una tercera luz que se traza mientras vuela, y el color de cada cristal sigue al pulso mágico.
 // Los fotones se acumulan en una textura cenital del suelo (cámara ortográfica): así la densidad de muestreo no
 // depende de la cámara y se puede filtrar. Un decal aditivo la proyecta después sobre el suelo.
 
@@ -28,9 +32,20 @@ const fresnel = (ci, eta) => {
   return select(st2.greaterThanEqual(1), float(1), rs.mul(rs).add(rp.mul(rp)).mul(0.5))
 }
 
-function makeMaterial(ch, u) {
+// muestras espectrales: k = 0 rojo … 1 violeta; pesos RGB normalizados para que la suma sea blanca
+const sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t) }
+function spectrum(n) {
+  const out = Array.from({ length: n }, (_, i) => {
+    const k = n === 1 ? 0.5 : i / (n - 1)
+    return { off: k * 2 - 1, w: [sm(0.62, 0.22, k) + 0.3 * sm(0.82, 1, k), Math.max(0, 1 - Math.abs(k - 0.48) * 2.7), sm(0.42, 0.8, k)] }
+  })
+  for (let c = 0; c < 3; c++) { const sum = out.reduce((a, o) => a + o.w[c], 0); for (const o of out) o.w[c] /= sum }
+  return out
+}
+
+function makeMaterial(sp, u) {
   const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending })
-  const ior = crystalUniforms.ior.add(crystalUniforms.dispersion.mul((ch - 1) * u.dispersionScale))
+  const ior = crystalUniforms.ior.add(crystalUniforms.dispersion.mul(sp.off * u.dispersionScale))
 
   const c = readCrystal(int(instanceIndex))
   const qi = qconj(c.q)
@@ -47,7 +62,7 @@ function makeMaterial(ch, u) {
   const dW = normalize(g.sub(u.lightPos))
   const oL = toL(g.sub(dW.mul(3)).sub(c.origin)).toVar(), dL = toL(dW).toVar()
 
-  const vPid = varyingProperty('float', 'cPid'), vTrans = varyingProperty('float', 'cTrans')
+  const vPid = varyingProperty('float', 'cPid'), vTrans = varyingProperty('vec3', 'cTrans')
   const vSrc = varying(vec2(s, tv))
 
   m.positionNode = Fn(() => {
@@ -88,8 +103,13 @@ function makeMaterial(ch, u) {
     const oW = toW(dOut).toVar()
     ok.assign(ok.and(dot(dOut, dOut).greaterThan(0.5)).and(oW.y.lessThan(-0.03)))
     const land = qW.xz.add(oW.xz.mul(qW.y.sub(FLOOR_Y).div(max(oW.y.negate(), 0.03))))
-    const sig = log(max([c.color.x, c.color.y, c.color.z][ch], 0.02)).negate().mul(crystalUniforms.absorption).div(c.radius.mul(5))
-    const trans = float(1).sub(F1).mul(float(1).sub(F2)).mul(exp(sig.mul(len).negate()))
+    // el tinte sigue al pulso mágico del hada: del color anterior al nuevo en lo que tarda el frente en recorrerlo
+    const fx0 = crystalFx.element(int(instanceIndex).mul(2)), fx1 = crystalFx.element(int(instanceIndex).mul(2).add(1))
+    const tint = fx1.xyz.add(c.color.sub(fx1.xyz).mul(smoothstep(0.0, 1.4, crystalUniforms.time.sub(fx0.w))))
+    const sig = log(max(tint, vec3(0.02))).negate().mul(crystalUniforms.absorption).div(c.radius.mul(5))
+    // luz puntual cercana (el hada): la irradiancia cae con la distancia al cristal
+    const near = u.point ? float(1).div(dot(midW.sub(u.lightPos), midW.sub(u.lightPos)).add(0.2)) : float(1)
+    const trans = exp(sig.mul(len).negate()).mul(float(1).sub(F1).mul(float(1).sub(F2))).mul(near)
     vPid.assign(select(ok, pid, float(9000)))
     vTrans.assign(trans)
     return select(ok, vec3(land.x, FLOOR_Y, land.y), vec3(0, -40, 0))
@@ -102,8 +122,7 @@ function makeMaterial(ch, u) {
     const p = positionWorld.xz
     const la = abs(dFdx(p).x.mul(dFdy(p).y).sub(dFdx(p).y.mul(dFdy(p).x)))
     const E = min(sa.div(max(la, 1e-9)), u.maxE)
-    const mask = vec3(ch === 0 ? 1 : 0, ch === 1 ? 1 : 0, ch === 2 ? 1 : 0)
-    return mask.mul(u.color).mul(E).mul(vTrans).mul(u.gain)
+    return vec3(sp.w[0], sp.w[1], sp.w[2]).mul(u.color).mul(E).mul(vTrans).mul(u.gain)
   })()
   return m
 }
@@ -119,18 +138,20 @@ export function createCaustics({ renderer, lights, size = 1024 }) {
 
   // una textura de fotones por luz. Luces y cristales son estáticos: se trazan una vez y el decal sólo las
   // modula (el parpadeo del fuego es una ganancia), así que el coste por frame es el de un quad.
-  const sets = lights.map(({ lightPos, color, gain = 1, maxE = 40, res = 96, count = 14, dispersionScale = 1, wobble = 0.07 }) => {
-    const u = { lightPos: uniform(lightPos), color: uniform(color), gain: uniform(1), maxE: uniform(maxE), wobble: uniform(wobble), dispersionScale }
-    const scene = new THREE.Scene()
+  const sets = lights.map(({ lightPos, color, gain = 1, maxE = 40, res = 96, count = 14, dispersionScale = 1, wobble = 0.07, bands = 3, point = false }) => {
+    const asU = (v) => v.isNode ? v : uniform(v)
+    const u = { lightPos: asU(lightPos), color: asU(color), gain: uniform(1), maxE: uniform(maxE), wobble: uniform(wobble), dispersionScale, point }
+    const scene = new THREE.Scene(), meshes = []
     scene.background = new THREE.Color(0x000000)
     const geometry = new THREE.PlaneGeometry(1, 1, res - 1, res - 1)
-    for (let ch = 0; ch < 3; ch++) {
-      const mesh = new THREE.InstancedMesh(geometry, makeMaterial(ch, u), Math.min(count, CRYSTALS.length))
+    for (const sp of spectrum(bands)) {
+      const mesh = new THREE.InstancedMesh(geometry, makeMaterial(sp, u), Math.min(count, CRYSTALS.length))
       mesh.frustumCulled = false
       scene.add(mesh)
+      meshes.push(mesh)
     }
-    const rt = new THREE.RenderTarget(size, size, { type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: false })
-    return { u, scene, rt, strength: uniform(gain) }
+    const mkRT = () => new THREE.RenderTarget(size, size, { type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: false })
+    return { u, scene, meshes, rt: mkRT(), back: null, mkRT, step: 0, tex: null, strength: uniform(gain) }
   })
 
   // decal: las texturas de fotones sobre el suelo, con un filtro de 9 muestras para quitar el grano
@@ -149,7 +170,7 @@ export function createCaustics({ renderer, lights, size = 1024 }) {
     const e = 1.4 / size
     const sum = vec3(0).toVar()
     for (const set of sets) {
-      const tex = texture(set.rt.texture)
+      const tex = set.tex = texture(set.rt.texture)
       for (const [dx, dy, w] of [[0, 0, 4], [1, 0, 2], [-1, 0, 2], [0, 1, 2], [0, -1, 2], [1, 1, 1], [-1, 1, 1], [1, -1, 1], [-1, -1, 1]]) {
         sum.addAssign(tex.sample(uvc.add(vec2(dx * e, dy * e))).rgb.mul(set.strength).mul(w / 16))
       }
@@ -162,10 +183,30 @@ export function createCaustics({ renderer, lights, size = 1024 }) {
   decal.position.y = FLOOR_Y
   decal.layers.set(OVERLAY_LAYER)
 
-  function bake() {
+  // sin argumento se trazan todas; con índice, sólo esa luz
+  function bake(only = -1) {
     const prev = renderer.getRenderTarget()
-    for (const set of sets) { renderer.setRenderTarget(set.rt); renderer.render(set.scene, cam) }
+    sets.forEach((set, i) => { if (only < 0 || only === i) { renderer.setRenderTarget(set.rt); renderer.render(set.scene, cam) } })
     renderer.setRenderTarget(prev)
   }
-  return { decal, bake, sets }
+  // Trazado repartido: una muestra espectral por llamada sobre una textura trasera, que se intercambia con la visible
+  // al completar la vuelta. Así volver a trazar el cielo (9 muestras) nunca cuesta más que una por frame.
+  function bakeStep(i) {
+    const set = sets[i]
+    set.back ??= set.mkRT()
+    const prev = renderer.getRenderTarget(), auto = renderer.autoClear
+    set.meshes.forEach((m, k) => { m.visible = k === set.step })
+    renderer.autoClear = set.step === 0
+    renderer.setRenderTarget(set.back)
+    renderer.render(set.scene, cam)
+    renderer.setRenderTarget(prev)
+    renderer.autoClear = auto
+    set.meshes.forEach((m) => { m.visible = true })
+    if (++set.step < set.meshes.length) return false
+    set.step = 0
+    const front = set.back; set.back = set.rt; set.rt = front
+    set.tex.value = front.texture
+    return true
+  }
+  return { decal, bake, bakeStep, sets }
 }

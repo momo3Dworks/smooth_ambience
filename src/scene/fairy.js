@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu'
 import { uv, vec3, float, length, smoothstep, exp, pow, abs, uniform } from 'three/tsl'
-import { CRYSTALS, VEC4_PER_CRYSTAL } from './crystalData.js'
+import { CRYSTALS as ALL_CRYSTALS, CLUSTER_COUNT, VEC4_PER_CRYSTAL } from './crystalData.js'
 import { crystalData, crystalFx, crystalUniforms } from '../materials/crystal.js'
 import { FIRE_POS } from './layout.js'
 import { FX_LAYER, inFront } from '../fx/overlay.js'
@@ -8,6 +8,7 @@ import { FX_LAYER, inFront } from '../fx/overlay.js'
 // Un hada: una mota de luz con alas que juega entre los cristales y de vez en cuando se va a la fogata.
 // Vuela con un muelle amortiguado hacia un objetivo que se mueve (órbitas, picados), esquiva los cristales y,
 // al tocar uno, lanza un pulso mágico que lo recorre y le cambia el tinte (ver materials/crystal.js).
+const CRYSTALS = ALL_CRYSTALS.slice(0, CLUSTER_COUNT) // el hada sólo juega con los del cluster
 const TRAIL = 56
 const rnd = (a, b) => a + (b - a) * Math.random()
 
@@ -91,6 +92,7 @@ export function createFairy({ onTouch } = {}) {
     cur.set(tint.r, tint.g, tint.b, cur.w)
     color.value.setHSL(hue.h, 0.85, 0.6)
     st.burst = 1
+    api.lastTouch = time
     for (let k = 0; k < 14; k++) spawn(0.9)
     onTouch?.(pos)
   }
@@ -172,5 +174,6 @@ export function createFairy({ onTouch } = {}) {
   // la estela vive en el mundo, no cuelga del hada
   const root = new THREE.Group()
   root.add(group, dust)
-  return { group: root, update, pos }
+  const api = { group: root, update, pos, lastTouch: -100 }
+  return api
 }

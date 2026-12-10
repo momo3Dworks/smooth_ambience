@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu'
 import { Canvas } from '@react-three/fiber'
 import { Experience } from './Experience.jsx'
 import { Overlay } from './ui/Overlay.jsx'
-import { quality, dprFor, fixedDpr } from './quality.js'
+import { outDpr, fixedDpr } from './quality.js'
 
 async function createRenderer(props) {
   const renderer = new THREE.WebGPURenderer({ canvas: props.canvas, antialias: false, powerPreference: 'high-performance' })
@@ -17,7 +17,7 @@ async function createRenderer(props) {
 export function App() {
   return (
     <>
-      <Canvas shadows gl={createRenderer} dpr={fixedDpr ?? dprFor(quality.px)} camera={{ fov: 36, near: 0.1, far: 60, position: [5.5, 1.5, 5.5] }}>
+      <Canvas shadows gl={createRenderer} dpr={fixedDpr ?? outDpr()} camera={{ fov: 36, near: 0.1, far: 60, position: [5.5, 1.5, 5.5] }}>
         <Experience />
       </Canvas>
       <Overlay />

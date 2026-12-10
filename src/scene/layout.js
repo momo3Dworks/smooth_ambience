@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu'
 import { fbm3, ridged3, vnoise3, smoothstep, mulberry32 } from '../lib/noiseCpu.js'
+import { corridorNorm } from './corridorPath.js'
 
 // Disposición de la cueva. Todo en metros, el cluster de cristales está en el origen.
 export const CENTER = new THREE.Vector3(0, 2.4, 0) // centro de la forma estrellada de la cueva
@@ -108,6 +109,12 @@ export function buildCaveGeometry(wSeg = 400, hSeg = 260) {
     e.n.x += nrm.getX(i); e.n.y += nrm.getY(i); e.n.z += nrm.getZ(i); e.ids.push(i)
   }
   for (const e of map.values()) if (e.ids.length > 1) { e.n.normalize(); for (const i of e.ids) nrm.setXYZ(i, e.n.x, e.n.y, e.n.z) }
+  // boca del corredor: cada vértice guarda su distancia normalizada al eje del túnel y el material descarta los
+  // fragmentos de dentro. Al interpolarse un campo continuo, el borde del hueco es una curva limpia y no el
+  // diente de sierra de los triángulos.
+  const cut = new Float32Array(pos.count)
+  for (let i = 0; i < pos.count; i++) cut[i] = pos.getZ(i) > 6.5 && Math.abs(pos.getX(i)) < 4 ? Math.min(3, corridorNorm(pos.getX(i), pos.getY(i), pos.getZ(i))) : 3
+  g.setAttribute('cCut', new THREE.BufferAttribute(cut, 1))
   g.computeBoundingSphere()
   return g
 }
@@ -174,6 +181,8 @@ export const STALAGMITES = []
     const len = big ? 0.9 + rng() * 1.1 : 0.2 + rng() * 0.5
     STALAGMITES.push({ x, z, base: floorY(x, z), len, rad: 0.1 + len * (0.11 + rng() * 0.06) })
   }
+  // la rampa por la que la cámara baja del corredor queda despejada (se filtra después para no alterar el resto)
+  for (let i = STALAGMITES.length - 1; i >= 0; i--) if (STALAGMITES[i].z > 5.2 && Math.abs(STALAGMITES[i].x + 0.45) < 1.5) STALAGMITES.splice(i, 1)
 })()
 
 function spike(x, yBase, z, len, rad, dir, seed) {

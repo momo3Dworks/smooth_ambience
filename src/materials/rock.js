@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu'
 import {
   texture, positionWorld, normalWorldGeometry, cameraViewMatrix, vec2, vec3, float, abs, pow, mix, smoothstep, max, min,
-  normalize, atan, time, uniform, sin, clamp, length, Fn,
+  normalize, atan, time, uniform, sin, clamp, length, Fn, attribute, cross, step,
 } from 'three/tsl'
 import { noiseTextures } from '../lib/noiseTex.js'
 import { PUDDLES, WATER_LEVEL } from '../scene/layout.js'
@@ -19,7 +19,7 @@ export const rockUniforms = {
 
 const unpack = (s) => s.xy.mul(2).sub(1)
 
-export function makeRockMaterial({ wet = 0, wallFlow = true } = {}) {
+export function makeRockMaterial({ wet = 0, wallFlow = true, corridor = false, cut = null, doubleSide = false } = {}) {
   const { rock, flow } = noiseTextures()
   const m = new THREE.MeshStandardNodeMaterial({ metalness: 0 })
 
@@ -44,11 +44,13 @@ export function makeRockMaterial({ wet = 0, wallFlow = true } = {}) {
 
   // --- máscara de humedad
   const wallness = smoothstep(0.75, 0.25, abs(N.y)) // paredes
-  const ang = atan(P.z, P.x)
+  // en la cueva los canales se reparten por el ángulo alrededor del centro; en el corredor, por los metros de eje
+  const ang = corridor ? attribute('cAlong', 'float').div(9) : atan(P.z, P.x)
   // canales: ruido muy estirado en vertical, serpenteando un poco
   const chanUV = vec2(ang.mul(2.2).add(sin(P.y.mul(0.9)).mul(0.05)), P.y.mul(0.035))
   const chan = texture(flow, chanUV).b
-  const streak = wallFlow ? smoothstep(0.46, 0.6, chan).mul(wallness) : float(0)
+  const streak = corridor ? max(smoothstep(0.4, 0.54, chan), attribute('cWet', 'float')).mul(wallness)
+    : wallFlow ? smoothstep(0.46, 0.6, chan).mul(wallness) : float(0)
   // suelo húmedo alrededor de los charcos y en las zonas bajas
   let damp = float(0)
   for (const p of PUDDLES) {
@@ -64,7 +66,7 @@ export function makeRockMaterial({ wet = 0, wallFlow = true } = {}) {
   const f1 = texture(flow, fuv.add(vec2(0, t)))
   const f2 = texture(flow, fuv.mul(vec2(1.9, 1.4)).add(vec2(0.37, t.mul(1.7))))
   const fn = unpack(f1).add(unpack(f2).mul(0.7))
-  const tangent = normalize(vec3(P.z.negate(), 0, P.x))
+  const tangent = corridor ? normalize(cross(N, vec3(0, 1, 0))) : normalize(vec3(P.z.negate(), 0, P.x))
   const flowN = tangent.mul(fn.x).add(vec3(0, 1, 0).mul(fn.y)).mul(streak).mul(1.15)
   const rivulet = smoothstep(0.52, 0.8, f1.b.mul(0.6).add(f2.b.mul(0.4))).mul(streak) // hilos más gruesos de agua
 
@@ -84,5 +86,23 @@ export function makeRockMaterial({ wet = 0, wallFlow = true } = {}) {
 
   const nWorld = normalize(N.add(rockN.mul(mix(float(0.85), float(0.3), wetMask))).add(flowN))
   m.normalNode = nWorld.transformDirection(cameraViewMatrix)
+  if (cut !== null) { // hueco de la unión corredor/cueva (atributo cCut por vértice)
+    m.alphaTest = 0.5
+    m.opacityNode = step(cut, attribute('cCut', 'float'))
+  }
+  if (doubleSide) {
+    // Cueva y corredor son láminas sin grosor. Al salir del túnel la cámara ve por detrás los salientes de la pared
+    // de la cueva: con una sola cara se veía el vacío a través de ellos. A doble cara se leen como roca maciza.
+    // Las sombras siguen proyectándose con la cara trasera, como antes, para no añadir acné.
+    m.side = THREE.DoubleSide
+    m.shadowSide = THREE.BackSide
+  }
+  if (corridor) {
+    m.aoNode = attribute('cDark', 'float')
+    // el resplandor de los cristales en la roca; sobre el agua que corre se rompe en brillos que bajan con ella
+    const glow = attribute('cGlow', 'vec3')
+    m.emissiveNode = glow.mul(col.mul(3.2).add(0.06)).add(glow.mul(rivulet.mul(1.6).add(streak.mul(abs(fn.x)).mul(0.9))))
+    m.envMapIntensity = 0.04
+  }
   return m
 }

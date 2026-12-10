@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu'
 import { mulberry32 } from '../lib/noiseCpu.js'
+import { CORRIDOR_CRYSTALS } from './corridorPath.js'
 
 // Cada cristal es un poliedro convexo analítico (hábito del cuarzo): prisma hexagonal de caras desiguales +
 // terminación piramidal de 6 caras. 13 planos en espacio local (eje c = +Y). La misma lista de planos se usa
@@ -87,6 +88,20 @@ function makeCrystals() {
 }
 
 export const CRYSTALS = makeCrystals()
+export const CLUSTER_COUNT = CRYSTALS.length // a partir de aquí, los pequeños del corredor
+{
+  const rng = mulberry32(977), R = (a, b) => a + (b - a) * rng()
+  for (const c of CORRIDOR_CRYSTALS) {
+    const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), c.axis)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), R(0, Math.PI)))
+    const th = R(0.62, 0.84), col = PALETTE[c.palette]
+    CRYSTALS.push({
+      origin: c.origin, quat, axis: c.axis, radius: c.radius, H: c.H, sT: Math.sin(th), cT: Math.cos(th),
+      d: Array.from({ length: 6 }, () => c.radius * R(0.78, 1.2)),
+      color: new THREE.Color(col[0], col[1], col[2]), seed: R(1, 90), glowK: c.glow,
+    })
+  }
+}
 
 export function buildCrystalGeometry() {
   const pos = [], nrm = [], ids = []
