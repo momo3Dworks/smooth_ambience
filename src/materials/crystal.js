@@ -4,7 +4,7 @@ import {
   dot, cross, normalize, reflect, refract, max, min, exp, pow, abs, sqrt, mix, smoothstep, sin, cos, fract, log, length, clamp,
   mx_noise_float, pmremTexture, viewportSharedTexture, cameraProjectionMatrix, cameraViewMatrix, mrt, varying, select,
 } from 'three/tsl'
-import { SIDE, BOTTOM, VEC4_PER_CRYSTAL, crystalVec4s } from '../scene/crystalData.js'
+import { SIDE, BOTTOM, VEC4_PER_CRYSTAL, crystalVec4s, CRYSTALS } from '../scene/crystalData.js'
 import { SKY_POS, SKY_TARGET } from '../scene/lights.js'
 import { FIRE_POS } from '../scene/layout.js'
 import { quality } from '../quality.js'
@@ -18,7 +18,12 @@ import { quality } from '../quality.js'
 //  - color: absorción de Beer-Lambert por canal según la distancia recorrida dentro
 
 export const crystalData = uniformArray(crystalVec4s(), 'vec4')
+// pulso mágico del hada, 2 vec4 por cristal: [punto de contacto (local), instante] [tinte anterior, -]
+export const crystalFx = uniformArray(CRYSTALS.flatMap((c) => [new THREE.Vector4(0, 0, 0, -100), new THREE.Vector4(c.color.r, c.color.g, c.color.b, 0)]), 'vec4')
 export const crystalUniforms = {
+  time: uniform(0),
+  fairyPos: uniform(new THREE.Vector3(0, -50, 0)),
+  fairyColor: uniform(new THREE.Color(0, 0, 0)),
   ior: uniform(1.55),
   dispersion: uniform(0.022),
   absorption: uniform(1.15),
@@ -94,6 +99,20 @@ export function makeCrystalMaterial({ envTexture, column }) {
     const vL = toL(vW).toVar()
     const nG = toL(normalLocal).toVar() // normal exacta de la cara
 
+    // pulso mágico: un frente esférico sale del punto que tocó el hada y recorre el cristal; por delante queda el
+    // tinte viejo, por detrás el nuevo, y el propio frente brilla y chisporrotea
+    const fxB = int(vId.add(0.5)).mul(2)
+    const fx0 = crystalFx.element(fxB).toVar(), fx1 = crystalFx.element(fxB.add(1))
+    const age = U.time.sub(fx0.w).toVar(), front = age.mul(1.35), fxD = length(pL.sub(fx0.xyz)).toVar()
+    const passed = smoothstep(front, front.sub(0.35), fxD).toVar()
+    const tint = mix(fx1.xyz, c.color, passed).toVar()
+    const band = exp(pow(fxD.sub(front).div(0.13), 2).negate()).mul(exp(age.mul(0.55).negate()))
+    const shimmer = mx_noise_float(pL.mul(34).add(vec3(0, U.time.mul(2.5), 0))).mul(0.5).add(0.6)
+    const hot = normalize(c.color.add(0.05)).mul(1.7) // el tinte nuevo, saturado
+    const magic = hot.mul(band.mul(2.6).mul(shimmer).add(passed.mul(exp(age.mul(0.9).negate())).mul(0.55))).toVar()
+    const fv = U.fairyPos.sub(pW)
+    const fairyL = U.fairyColor.div(dot(fv, fv).mul(7).add(0.12)).toVar() // el hada baña lo que tiene cerca
+
     // estrías de crecimiento (horizontales en las caras del prisma) y una ligera ondulación de la superficie
     const prism = smoothstep(0.3, 0.05, abs(nG.y))
     const stria = sin(pL.y.mul(140).add(mx_noise_float(pL.mul(vec3(3, 30, 3)).add(c.seed)).mul(6))).mul(0.014).mul(prism)
@@ -121,12 +140,12 @@ export function makeCrystalMaterial({ envTexture, column }) {
     const reflection = env(rW, 0.03).add(lobes(rW))
 
     // absorción por canal: la distancia de referencia escala con el tamaño del cristal
-    const sigma = log(max(c.color, vec3(0.02))).negate().mul(U.absorption).div(c.radius.mul(5)).toVar()
+    const sigma = log(max(tint, vec3(0.02))).negate().mul(U.absorption).div(c.radius.mul(5)).toVar()
 
     // luz que hay dentro para los velos: la columna de sondas + el haz del cielo + la fogata
     const fd = pW.sub(vec3(FIRE_POS.x, FIRE_POS.y + 0.5, FIRE_POS.z))
     const inner = column.getIrradianceAt(pW, toW(n0)).mul(0.6)
-      .add(U.skyColor.mul(inBeam).mul(1.6)).add(U.fireColor.div(dot(fd, fd).add(1))).toVar()
+      .add(U.skyColor.mul(inBeam).mul(1.6)).add(U.fireColor.div(dot(fd, fd).add(1))).add(fairyL.mul(3)).add(magic.mul(2)).toVar()
 
     // fracturas: dos planos por cristal, orientación y posición a partir de la semilla
     const crackN = [0, 1].map((k) => {
@@ -153,7 +172,7 @@ export function makeCrystalMaterial({ envTexture, column }) {
       const dens = wisps.mul(mix(float(2.4), float(0.12), smoothstep(0.0, 0.75, hN))).add(0.05).mul(U.veil)
       const tau = dens.mul(t).mul(float(1.6).div(c.radius.mul(10)))
       const sc = float(1).sub(exp(tau.negate()))
-      acc.addAssign(through.mul(sc).mul(inner).mul(mix(vec3(1), c.color, 0.5)).mul(0.5))
+      acc.addAssign(through.mul(sc).mul(inner).mul(mix(vec3(1), tint, 0.5)).mul(0.5))
       through.mulAssign(float(1).sub(sc.mul(0.85)))
 
       // --- fracturas internas: espejitos parciales con irisación de película delgada
@@ -214,7 +233,7 @@ export function makeCrystalMaterial({ envTexture, column }) {
     // energía que sigue rebotando dentro: se aproxima con el entorno difuso
     acc.addAssign(through.mul(env(toW(dir), 0.35)).mul(0.6))
 
-    return vec4(reflection.mul(F).add(acc.mul(float(1).sub(F))), 1)
+    return vec4(reflection.mul(F).add(acc.mul(float(1).sub(F))).add(magic).add(fairyL.mul(F.add(0.15))), 1)
   })()
 
   m.mrtNode = mrt({ diffuseColor: vec4(0, 0, 0, 1) })

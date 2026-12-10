@@ -4,12 +4,15 @@ import { createLights, SKY_POS } from './scene/lights.js'
 import { createMound, createCrystals } from './scene/crystals.js'
 import { createPuddles } from './scene/puddles.js'
 import { createDrips } from './scene/drips.js'
+import { createFairy } from './scene/fairy.js'
 import { createCampfire } from './scene/campfire.js'
 import { createCaustics } from './fx/caustics.js'
 import { createGI } from './fx/gi.js'
+import { createFog } from './fx/fog.js'
 import { createPipeline } from './fx/pipeline.js'
 import { createScenePass } from './fx/overlay.js'
 import { createCameraRig } from './cameraRig.js'
+import { audio } from './audio.js'
 import { crystalUniforms } from './materials/crystal.js'
 import { params, flag, quality, qualityName } from './quality.js'
 
@@ -25,7 +28,7 @@ export function createWorld({ renderer, scene, camera }) {
 
   const gi = createGI({ renderer, scene })
   const hidden = [] // lo que no debe verse en las capturas de sondas/entorno
-  let post = null, rig = null, puddles = null, drips = null, caustics = null
+  let post = null, rig = null, fog = null, fairy = null, puddles = null, drips = null, caustics = null
   let t = 0, frames = 0, acc = 0
   const fireGain = 0.35, size = new THREE.Vector2()
   let frameNo = 0
@@ -54,9 +57,17 @@ export function createWorld({ renderer, scene, camera }) {
     // 3. lo que depende del entorno
     const crystals = createCrystals({ envTexture: pmrem.texture, column: gi.column })
     puddles = createPuddles({ renderer })
-    drips = createDrips({ onImpact: puddles.addDrop })
+    drips = createDrips({ onImpact: (pi, x, z, strength, radius) => {
+      puddles.addDrop(pi, x, z, strength, radius)
+      if (strength < -0.3) audio.drip(x, z) // sólo la gota principal suena
+    } })
     root.add(crystals, puddles.group, drips.mesh)
     hidden.push(crystals, puddles.group, drips.mesh)
+    if (!flag('nofairy')) {
+      fairy = createFairy({ onTouch: (p) => audio.chime(p.x, p.y, p.z) })
+      root.add(fairy.group)
+      hidden.push(fairy.group)
+    }
 
     if (!flag('nocaustics')) {
       caustics = createCaustics({ renderer, lights: [
@@ -69,17 +80,18 @@ export function createWorld({ renderer, scene, camera }) {
     say('encendiendo la fogata…')
     await campfire.fire.initialize()
     campfire.fire.keyLightPosition = SKY_POS
+    if (!flag('nofog')) fog = createFog({ renderer, camera })
     post = createPipeline({
-      renderer, scene, camera,
+      renderer, scene, camera, fogNode: fog?.node,
       fireNode: flag('nofire') ? null : (depth) => campfire.fire.getRenderPass(scene, camera, depth),
     })
     if (!flag('nofire')) campfire.applyLook()
-    rig = createCameraRig({ camera, post })
+    rig = createCameraRig({ camera, post, domElement: renderer.domElement })
     rig.update(0)
 
     loader.classList.add('done')
     window.__ready = true
-    window.__world = { gi, post, campfire, lights, crystalUniforms, puddles, get caustics() { return caustics } }
+    window.__world = { gi, post, campfire, lights, crystalUniforms, puddles, fog, fairy, get caustics() { return caustics } }
     window.addEventListener('keydown', (e) => { if (e.key === 'p') gi.toggleHelpers() })
   }
 
@@ -87,9 +99,14 @@ export function createWorld({ renderer, scene, camera }) {
     t += dt
     lights.update(t)
     rig.update(t)
+    camera.updateMatrixWorld()
+    audio.update(camera, t)
     drips.update(dt, t)
     puddles.update(dt)
     campfire.fire.update?.(dt)
+    fog?.update(dt, t, lights.state.flicker)
+    crystalUniforms.time.value = t
+    fairy?.update(dt, t, camera)
     if (caustics) {
       caustics.sets[1].strength.value = fireGain * lights.state.flicker
       if (frameNo < 4 || frameNo === 60) caustics.bake() // estáticas: se trazan al arrancar (y una vez más con todo compilado)

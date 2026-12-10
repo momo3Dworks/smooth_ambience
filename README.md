@@ -80,3 +80,11 @@ Parámetros de URL:
 - Los charcos reflejan el PMREM (capturado sin cristales), no hay SSR: se ve el fuego reflejado, no los cristales.
 - Las cáusticas sólo caen sobre el suelo plano alrededor del cluster, no sobre paredes ni sobre el montículo.
 - En cada corte de cámara el TRAA tarda unos frames en converger (se ve como un fundido muy corto).
+
+## Interfaz, cámara libre, sonido, niebla y hada
+
+- **UI** ([src/ui/](src/ui/)): firma arriba a la izquierda (los enlaces aparecen al pasar el ratón por el nombre) y, abajo a la derecha, los botones de sonido y de cámara libre.
+- **Cámara libre** ([src/cameraRig.js](src/cameraRig.js)): `OrbitControls` alrededor del cluster, sin paneo. Zoom entre 1.7 y 5.8 m, altura máxima 3.7 m (las estalactitas más bajas llegan a 4.1 m; mirando desde arriba el zoom se acorta solo), nunca por debajo del suelo ni dentro de la fogata.
+- **Sonido** ([src/audio.js](src/audio.js)): Web Audio, arranca con el botón. Cueva de fondo, fogata con audio de proximidad (volumen, paneo y pasa-bajos por distancia), `crystals1/2` cruzándose en vaivén estéreo cerca del cluster, gotas y campanita del hada sintetizadas, reverb de cueva generada.
+- **Niebla de suelo** ([src/fx/fog.js](src/fx/fog.js)): raymarching a media resolución en el post. Sólo en bancos (máscara que evita charcos, fogata y cluster); el cursor abre un hueco que se rellena en unos segundos. `?nofog` la quita.
+- **Hada** ([src/scene/fairy.js](src/scene/fairy.js)): ronda los cristales, los toca (pulso mágico que recorre el cristal y le cambia el tinte, en [src/materials/crystal.js](src/materials/crystal.js)) y se escapa a la fogata. `?nofairy` la quita.

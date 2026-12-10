@@ -1,6 +1,8 @@
 import * as THREE from 'three/webgpu'
-import { CLUSTER_FOCUS, PUDDLES, FIRE_POS, DRIPPERS, WATER_LEVEL } from './scene/layout.js'
+import { CLUSTER_FOCUS, PUDDLES, FIRE_POS, DRIPPERS, WATER_LEVEL, floorY } from './scene/layout.js'
 import { params } from './quality.js'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { ui } from './ui/store.js'
 
 // Cámara: órbita lenta alrededor del cluster con cortes a otros ángulos. El foco de la profundidad de campo es
 // siempre el cluster, salvo en algunos planos que empiezan enfocando otra cosa (un charco, las llamas, una
@@ -43,15 +45,66 @@ export const SHOTS = [
   { dur: 15, fov: 32, range: 1.8, bokeh: 2.4, ...orbit(4.2, 1.9, 4.2, 0.4) },
 ]
 
-export function createCameraRig({ camera, post }) {
+export function createCameraRig({ camera, post, domElement }) {
   const total = SHOTS.reduce((s, x) => s + x.dur, 0)
   const lock = params.has('shot') ? +params.get('shot') : -1
   const free = params.has('cam')
   const pos = V(0, 0, 0), look = V(0, 0, 0), fp = V(0, 0, 0), tmp = V(0, 0, 0), fwd = V(0, 0, 0)
   const state = { shot: -1 }
 
+  // --- cámara libre: órbita con el ratón alrededor del cluster. Los límites la mantienen dentro de la cueva:
+  // distancia 1.7–5.8 m (las paredes están a ~8), sin bajar del suelo, techo de altura por debajo de las
+  // estalactitas, y un radio de exclusión alrededor de la fogata.
+  const controls = new OrbitControls(camera, domElement)
+  controls.enabled = false
+  controls.enablePan = false
+  controls.enableDamping = true
+  controls.dampingFactor = 0.06
+  controls.rotateSpeed = 0.55
+  controls.zoomSpeed = 0.7
+  controls.minDistance = 1.7
+  controls.maxDistance = 5.8
+  controls.minPolarAngle = 0.3
+  controls.maxPolarAngle = 1.66
+  controls.target.copy(F)
+  // las puntas de las estalactitas más bajas están a 4.1 m: por encima de 3.7 m la cámara no sube. Mirando
+  // desde arriba el zoom se acorta solo; el radio pedido por el usuario se guarda aparte para recuperarlo al bajar.
+  const MAX_Y = 3.7, FIRE_CLEAR = 1.25
+  let wasFree = false, wantR = 4, appliedR = 4
+  function constrain() {
+    const p = camera.position
+    const off = tmp.copy(p).sub(F)
+    const r = off.length()
+    wantR = Math.min(controls.maxDistance, Math.max(controls.minDistance, wantR * (r / appliedR))) // lo que haya cambiado la rueda
+    appliedR = off.y > 0 ? Math.min(wantR, (MAX_Y - F.y) * r / off.y) : wantR
+    p.copy(F).addScaledVector(off, appliedR / r)
+    p.y = Math.max(p.y, floorY(p.x, p.z) + 0.25)
+    const fx = p.x - FIRE_POS.x, fz = p.z - FIRE_POS.z, fd = Math.hypot(fx, fz)
+    if (fd < FIRE_CLEAR && p.y < 2.4) { p.x = FIRE_POS.x + (fx / (fd || 1)) * FIRE_CLEAR; p.z = FIRE_POS.z + (fz / (fd || 1)) * FIRE_CLEAR }
+  }
+  function updateFree() {
+    if (!wasFree) { // entra desde el plano actual: misma posición, llevada a los límites
+      const off = tmp.copy(camera.position).sub(F)
+      off.setLength(Math.min(controls.maxDistance, Math.max(controls.minDistance, off.length())))
+      camera.position.copy(F).add(off)
+      wantR = appliedR = off.length()
+      if (camera.fov !== 34) { camera.fov = 34; camera.updateProjectionMatrix() }
+    }
+    controls.update()
+    constrain()
+    appliedR = camera.position.distanceTo(F)
+    camera.lookAt(F)
+    post.focus.value = camera.position.distanceTo(F)
+    post.focalLength.value = 1.8
+    post.bokeh.value = 2.4
+  }
+
   function update(time) {
     if (free) { post.focus.value = camera.position.distanceTo(F); return }
+    const freeCam = ui.get().freeCam
+    controls.enabled = freeCam
+    if (freeCam) { updateFree(); wasFree = true; return }
+    wasFree = false
     let t = time % total, i = 0
     if (lock >= 0) { i = lock % SHOTS.length; t = time % SHOTS[i].dur } else { while (t >= SHOTS[i].dur) { t -= SHOTS[i].dur; i++ } }
     const s = SHOTS[i], k = t / s.dur

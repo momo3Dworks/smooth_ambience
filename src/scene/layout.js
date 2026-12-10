@@ -123,7 +123,8 @@ const shaftAxisDist = (x, y, z) => {
 // por donde pasa la cámara no puede haber columnas: anillos de las órbitas y puntos de los planos fijos
 const CAM_RINGS = [2.75, 4.2, 5.5]
 const CAM_SPOTS = [[PUDDLES[0].x * 1.6, PUDDLES[0].z * 1.6], [6.3, -0.4], [-6.4, -3.0], [1.9, 1.85]]
-const nearCamera = (x, z) => CAM_RINGS.some((r) => Math.abs(Math.hypot(x, z) - r) < 0.6) || CAM_SPOTS.some(([cx, cz]) => Math.hypot(x - cx, z - cz) < 1.5)
+// la cámara libre orbita hasta 5.8 m del cluster: dentro de ese radio no hay estalagmitas
+const nearCamera = (x, z) => Math.hypot(x, z) < 6.3 || CAM_RINGS.some((r) => Math.abs(Math.hypot(x, z) - r) < 0.6) || CAM_SPOTS.some(([cx, cz]) => Math.hypot(x - cx, z - cz) < 1.5)
 
 export const STALACTITES = [] // { x, z, top, len, rad, tip: Vector3, puddle: index | -1 }
 export const DRIPPERS = [] // las que gotean sobre un charco

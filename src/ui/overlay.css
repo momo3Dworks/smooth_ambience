@@ -1,0 +1,37 @@
+.ui { position: fixed; inset: 0; z-index: 6; pointer-events: none; color: #e9e2d6;
+  font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif; }
+.ui > * { pointer-events: auto; }
+
+.ui-id { position: absolute; top: 22px; left: 24px; padding: 4px 12px 10px 0; }
+.ui-name { font-size: 15px; font-weight: 500; letter-spacing: .06em; cursor: default; }
+.ui-role { margin-top: 3px; font-size: 10.5px; letter-spacing: .22em; text-transform: uppercase; opacity: .55; }
+.ui-links { display: flex; gap: 6px; margin-top: 10px; }
+.ui-links a { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; color: #e9e2d6;
+  border: 1px solid rgba(233, 226, 214, .22); background: rgba(12, 10, 9, .55);
+  opacity: 0; transform: translateY(-6px); pointer-events: none;
+  transition: opacity .3s ease, transform .3s ease, background .2s, border-color .2s, color .2s; }
+.ui-links a:nth-child(2) { transition-delay: .05s, .05s, 0s, 0s, 0s; }
+.ui-links a:nth-child(3) { transition-delay: .1s, .1s, 0s, 0s, 0s; }
+.ui-id:hover .ui-links a, .ui-id:focus-within .ui-links a { opacity: 1; transform: none; pointer-events: auto; }
+.ui-links a:hover, .ui-links a:focus-visible { background: #e9e2d6; border-color: #e9e2d6; color: #14110f; outline: none; }
+.ui-links svg { width: 14px; height: 14px; }
+
+.ui-controls { position: absolute; right: 24px; bottom: 22px; display: flex; gap: 8px; }
+.ui-controls button { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 14px 0 11px; cursor: pointer;
+  font: inherit; font-size: 10.5px; letter-spacing: .18em; text-transform: uppercase; color: #e9e2d6;
+  border: 1px solid rgba(233, 226, 214, .22); border-radius: 17px; background: rgba(12, 10, 9, .55);
+  opacity: .75; transition: opacity .2s, background .2s, border-color .2s, color .2s; }
+.ui-controls button:hover, .ui-controls button:focus-visible { opacity: 1; border-color: rgba(233, 226, 214, .6); outline: none; }
+.ui-controls button[aria-pressed='true'] { opacity: 1; background: #e9e2d6; border-color: #e9e2d6; color: #14110f; }
+.ui-controls svg { width: 16px; height: 16px; }
+
+.ui-hint { position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%); pointer-events: none;
+  font-size: 10.5px; letter-spacing: .2em; text-transform: uppercase; opacity: .5; animation: ui-in .6s ease both; }
+@keyframes ui-in { from { opacity: 0; } to { opacity: .5; } }
+
+@media (max-width: 640px) {
+  .ui-controls button span, .ui-hint { display: none; }
+  .ui-controls button { padding: 0 9px; }
+  .ui-links a { opacity: 1; transform: none; pointer-events: auto; } /* sin hover en táctil */
+}
+@media (prefers-reduced-motion: reduce) { .ui-links a, .ui-hint { transition: none; animation: none; } }

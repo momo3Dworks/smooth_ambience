@@ -12,7 +12,7 @@ import { passes, overlayLayers } from './overlay.js'
 
 // scenePass (MRT) → SSGI (AO + GI en espacio de pantalla, como webgpu_postprocessing_ssgi_ballpool)
 //   → + fuego volumétrico → TRAA → profundidad de campo → bloom → viñeta/grano → tonemapping
-export function createPipeline({ renderer, scene, camera, fireNode }) {
+export function createPipeline({ renderer, scene, camera, fireNode, fogNode }) {
   const pipeline = new THREE.RenderPipeline(renderer)
 
   const scenePass = passes.scene
@@ -42,6 +42,9 @@ export function createPipeline({ renderer, scene, camera, fireNode }) {
   const overlayPass = pass(scene, camera, { depthBuffer: false })
   overlayPass.setLayers(overlayLayers())
   composite = vec4(composite.rgb.add(overlayPass.rgb), composite.a)
+
+  // niebla de suelo: rgb = luz dispersada, a = transmitancia
+  if (fogNode) composite = vec4(composite.rgb.mul(fogNode.a).add(fogNode.rgb), composite.a)
 
   const fire = fireNode ? fireNode(depth) : null
   if (fire) composite = vec4(composite.rgb.add(fire.rgb), composite.a)
