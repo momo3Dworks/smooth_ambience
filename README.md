@@ -3,6 +3,8 @@
 Cueva procedural con un cluster de cristales de cuarzo, en React Three Fiber sobre `WebGPURenderer` (three r187, TSL).
 No usa ningún asset: geometría, texturas de ruido y shaders se generan al arrancar.
 
+**Demo en vivo (Vercel):** https://smoothambience.vercel.app/ — requiere Chrome o Edge con WebGPU.
+
 ```sh
 npm install
 npm run dev      # http://localhost:5173  (Chrome/Edge con WebGPU)
