@@ -3,7 +3,7 @@ import { uv, vec3, float, length, smoothstep, exp, pow, abs, uniform } from 'thr
 import { CRYSTALS, VEC4_PER_CRYSTAL } from './crystalData.js'
 import { crystalData, crystalFx, crystalUniforms } from '../materials/crystal.js'
 import { FIRE_POS } from './layout.js'
-import { OVERLAY_LAYER, depthFade } from '../fx/overlay.js'
+import { FX_LAYER, inFront } from '../fx/overlay.js'
 
 // Un hada: una mota de luz con alas que juega entre los cristales y de vez en cuando se va a la fogata.
 // Vuela con un muelle amortiguado hacia un objetivo que se mueve (órbitas, picados), esquiva los cristales y,
@@ -24,19 +24,19 @@ export function createFairy({ onTouch } = {}) {
   {
     const d = length(uv().sub(0.5)).mul(2)
     const core = exp(d.mul(d).mul(-160)), halo = exp(d.mul(d).mul(-9)).mul(0.22), far = pow(smoothstep(1, 0, d), 3).mul(0.05)
-    glowMat.colorNode = vec3(1, 0.97, 0.9).mul(core.mul(2.2)).add(color.mul(halo.add(far).mul(pulse)).mul(1.5)).mul(depthFade(0.15))
+    glowMat.colorNode = vec3(1, 0.97, 0.9).mul(core.mul(2.2)).add(color.mul(halo.add(far).mul(pulse)).mul(1.5)).mul(inFront(0.1))
   }
   const glow = new THREE.Sprite(glowMat)
   glow.scale.setScalar(0.5)
-  glow.layers.set(OVERLAY_LAYER)
+  glow.layers.set(FX_LAYER)
 
   // alas: cuatro láminas translúcidas que baten
   const wingMat = new THREE.MeshBasicNodeMaterial({ ...additive, side: THREE.DoubleSide })
   {
     const u = uv(), x = u.x, y = u.y.sub(0.5)
     const shape = smoothstep(0.5, 0.28, abs(y).div(x.mul(float(1).sub(x)).mul(2.4).add(0.02)).mul(0.5)).mul(smoothstep(0, 0.08, x))
-    const veins = float(0.6).add(pow(abs(y.mul(14).add(x.mul(5))).fract().sub(0.5).abs().mul(2), 3).mul(0.6))
-    wingMat.colorNode = color.mul(0.55).add(vec3(0.25)).mul(shape).mul(veins).mul(float(1.1).sub(x.mul(0.7))).mul(depthFade(0.05))
+    const veins = float(0.88).add(pow(abs(y.mul(6).add(x.mul(3))).fract().sub(0.5).abs().mul(2), 3).mul(0.2))
+    wingMat.colorNode = color.mul(0.55).add(vec3(0.25)).mul(shape).mul(veins).mul(float(1.1).sub(x.mul(0.7))).mul(inFront(0.025))
   }
   const wings = new THREE.Group()
   const wingGeo = new THREE.PlaneGeometry(1, 1).translate(0.5, 0, 0) // bisagra en x = 0
@@ -45,7 +45,7 @@ export function createFairy({ onTouch } = {}) {
     const pivot = new THREE.Group(), m = new THREE.Mesh(wingGeo, wingMat)
     m.scale.set(len, wide, 1)
     m.rotation.z = tilt
-    m.layers.set(OVERLAY_LAYER)
+    m.layers.set(FX_LAYER)
     pivot.add(m)
     pivot.scale.x = side
     wings.add(pivot)
@@ -56,11 +56,11 @@ export function createFairy({ onTouch } = {}) {
   const dustMat = new THREE.MeshBasicNodeMaterial(additive)
   {
     const d = length(uv().sub(0.5)).mul(2)
-    dustMat.colorNode = color.mul(0.8).add(vec3(0.3)).mul(exp(d.mul(d).mul(-14))).mul(smoothstep(1, 0.6, d)).mul(1.6).mul(depthFade(0.05))
+    dustMat.colorNode = color.mul(0.8).add(vec3(0.3)).mul(exp(d.mul(d).mul(-14))).mul(smoothstep(1, 0.6, d)).mul(1.6).mul(inFront(0.03))
   }
   const dust = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), dustMat, TRAIL)
   dust.frustumCulled = false
-  dust.layers.set(OVERLAY_LAYER)
+  dust.layers.set(FX_LAYER)
   const motes = Array.from({ length: TRAIL }, () => ({ p: new THREE.Vector3(0, -50, 0), v: new THREE.Vector3(), life: 0, max: 1, size: 0.03 }))
   let moteI = 0, emit = 0
 

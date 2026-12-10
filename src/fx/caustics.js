@@ -6,7 +6,8 @@ import {
 import { readCrystal, enterHit, exitHit, qrot, qconj, crystalUniforms } from '../materials/crystal.js'
 import { CRYSTALS } from '../scene/crystalData.js'
 import { FLAT_RADIUS } from '../scene/layout.js'
-import { OVERLAY_LAYER, depthFade } from './overlay.js'
+import { OVERLAY_LAYER, passes } from './overlay.js'
+import { cameraWorldMatrix, positionView } from 'three/tsl'
 import { texture, vec4, mx_noise_float, sin } from 'three/tsl'
 
 // Cáusticas por trazado de luz en GPU ("photon mesh", adaptado de Caustics.jsx):
@@ -135,7 +136,15 @@ export function createCaustics({ renderer, lights, size = 1024 }) {
   // decal: las texturas de fotones sobre el suelo, con un filtro de 9 muestras para quitar el grano
   const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending })
   m.colorNode = Fn(() => {
-    const p = positionWorld.xz
+    // Decal en espacio de pantalla: el plano sólo marca qué píxeles mirar. El punto que recibe la luz es el de la
+    // escena real en ese píxel (mismo rayo de vista, profundidad del pase principal), y sólo cuenta si está a la
+    // altura del suelo y es roca: cristales y agua escriben
+    // albedo negro en el MRT, así que nunca reciben cáusticas aunque estén a esa altura.
+    const hitW = cameraWorldMatrix.mul(vec4(positionView.mul(passes.meshViewZ.div(positionView.z)), 1)).xyz
+    const dy = hitW.y.sub(FLOOR_Y)
+    const rockD = passes.meshDiffuse.rgb
+    const onFloor = smoothstep(-0.035, -0.015, dy).mul(smoothstep(0.05, 0.02, dy)).mul(smoothstep(0.012, 0.03, max(rockD.r, max(rockD.g, rockD.b))))
+    const p = hitW.xz
     const uvc = vec2(p.x.div(2 * R).add(0.5), p.y.div(2 * R).add(0.5))
     const e = 1.4 / size
     const sum = vec3(0).toVar()
@@ -146,7 +155,7 @@ export function createCaustics({ renderer, lights, size = 1024 }) {
       }
     }
     const range = smoothstep(FLAT_RADIUS + 0.5, FLAT_RADIUS - 0.5, length(p))
-    return sum.mul(range).mul(depthFade(0.0, 0.06))
+    return sum.mul(range).mul(onFloor)
   })()
   const decal = new THREE.Mesh(new THREE.PlaneGeometry(2 * R, 2 * R), m)
   decal.rotation.x = -Math.PI / 2

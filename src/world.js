@@ -91,7 +91,7 @@ export function createWorld({ renderer, scene, camera }) {
 
     loader.classList.add('done')
     window.__ready = true
-    window.__world = { gi, post, campfire, lights, crystalUniforms, puddles, fog, fairy, get caustics() { return caustics } }
+    window.__world = { root, gi, post, campfire, lights, crystalUniforms, puddles, fog, fairy, get caustics() { return caustics } }
     window.addEventListener('keydown', (e) => { if (e.key === 'p') gi.toggleHelpers() })
   }
 

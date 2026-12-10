@@ -8,7 +8,7 @@ import { traa } from 'three/addons/tsl/display/TRAANode.js'
 import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { quality, flag } from '../quality.js'
-import { passes, overlayLayers } from './overlay.js'
+import { passes, overlayLayers, fxLayers } from './overlay.js'
 
 // scenePass (MRT) → SSGI (AO + GI en espacio de pantalla, como webgpu_postprocessing_ssgi_ballpool)
 //   → + fuego volumétrico → TRAA → profundidad de campo → bloom → viñeta/grano → tonemapping
@@ -16,7 +16,6 @@ export function createPipeline({ renderer, scene, camera, fireNode, fogNode }) {
   const pipeline = new THREE.RenderPipeline(renderer)
 
   const scenePass = passes.scene
-  scenePass.setMRT(mrt({ output, diffuseColor, normal: packNormalToRGB(normalView), velocity }))
   const color = scenePass.getTextureNode('output')
   const diffuse = scenePass.getTextureNode('diffuseColor')
   const depth = scenePass.getTextureNode('depth')
@@ -56,6 +55,16 @@ export function createPipeline({ renderer, scene, camera, fireNode, fogNode }) {
   if (!flag('nodof')) img = dof(img, scenePass.getViewZNode(), focus, focalLength, bokeh)
 
   let out = img.rgb
+  // hada y polvo: tras TRAA y DOF, con una cámara gemela sin el jitter del TRAA (si no, temblaría medio píxel)
+  const fxCamera = camera.clone()
+  const fxPass = pass(scene, fxCamera, { depthBuffer: false })
+  fxPass.setLayers(fxLayers())
+  out = out.add(fxPass.rgb)
+  const syncFx = () => {
+    fxCamera.position.copy(camera.position); fxCamera.quaternion.copy(camera.quaternion)
+    fxCamera.fov = camera.fov; fxCamera.aspect = camera.aspect; fxCamera.near = camera.near; fxCamera.far = camera.far
+    fxCamera.updateProjectionMatrix(); fxCamera.updateMatrixWorld()
+  }
   const bloomPass = bloom(img, 0.42, 0.55, 0.92)
   if (!flag('nobloom')) out = out.add(bloomPass.rgb)
   if (fire && !flag('nobloom')) out = out.add(bloom(fire, 0.55, 0.35, 0.02).rgb) // el fuego florece aparte
@@ -67,5 +76,5 @@ export function createPipeline({ renderer, scene, camera, fireNode, fogNode }) {
   out = out.add(out.add(0.004).mul(grain).mul(0.09))
 
   pipeline.outputNode = vec4(out, 1)
-  return { pipeline, scenePass, focus, focalLength, bokeh, gi, render: () => pipeline.render() }
+  return { pipeline, scenePass, focus, focalLength, bokeh, gi, render: () => { syncFx(); pipeline.render() } }
 }
