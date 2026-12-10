@@ -1,0 +1,162 @@
+import * as THREE from 'three/webgpu'
+import {
+  Fn, If, float, vec2, vec3, int, uniform, uv, instanceIndex, positionWorld, dFdx, dFdy, abs, max, min, select, exp, log,
+  normalize, dot, cross, refract, reflect, varying, varyingProperty, Discard, round, length, smoothstep, pow, clamp,
+} from 'three/tsl'
+import { readCrystal, enterHit, exitHit, qrot, qconj, crystalUniforms } from '../materials/crystal.js'
+import { CRYSTALS } from '../scene/crystalData.js'
+import { FLAT_RADIUS } from '../scene/layout.js'
+import { OVERLAY_LAYER, depthFade } from './overlay.js'
+import { texture, vec4, mx_noise_float, sin } from 'three/tsl'
+
+// Cáusticas por trazado de luz en GPU ("photon mesh", adaptado de Caustics.jsx):
+// cada vértice de una rejilla es un rayo de una luz real de la escena. El vertex shader lo refracta a través del
+// cristal (poliedro analítico: entra por una cara, sale por otra, con una reflexión interna total si hace falta),
+// aplica Fresnel, absorción por canal (el color del cristal tiñe la luz) y dispersión (un IOR por canal), y lo
+// apoya en el suelo. La energía por píxel = área del haz de origen / área de llegada (derivadas de pantalla).
+// Una rejilla instanciada por cristal y un mesh por canal R/G/B con mezcla aditiva.
+// Los fotones se acumulan en una textura cenital del suelo (cámara ortográfica): así la densidad de muestreo no
+// depende de la cámara y se puede filtrar. Un decal aditivo la proyecta después sobre el suelo.
+
+const FLOOR_Y = 0.006
+const fresnel = (ci, eta) => {
+  const st2 = eta.mul(eta).mul(float(1).sub(ci.mul(ci)))
+  const ct = max(float(1).sub(st2), 0).sqrt()
+  const rs = eta.mul(ci).sub(ct).div(eta.mul(ci).add(ct))
+  const rp = ci.sub(eta.mul(ct)).div(ci.add(eta.mul(ct)))
+  return select(st2.greaterThanEqual(1), float(1), rs.mul(rs).add(rp.mul(rp)).mul(0.5))
+}
+
+function makeMaterial(ch, u) {
+  const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending })
+  const ior = crystalUniforms.ior.add(crystalUniforms.dispersion.mul((ch - 1) * u.dispersionScale))
+
+  const c = readCrystal(int(instanceIndex))
+  const qi = qconj(c.q)
+  const toL = (v) => qrot(qi, v), toW = (v) => qrot(c.q, v)
+
+  // rejilla de rayos: plano perpendicular a la luz que cubre la silueta del cristal
+  const axisW = toW(vec3(0, 1, 0))
+  const midW = c.origin.add(axisW.mul(c.H.mul(0.56)))
+  const d0 = normalize(midW.sub(u.lightPos))
+  const e1 = normalize(cross(d0, axisW)), e2 = cross(e1, d0)
+  const s = uv().x.mul(2).sub(1).mul(c.radius.mul(1.5))
+  const tv = uv().y.mul(2).sub(1).mul(c.H.mul(0.64).add(c.radius))
+  const g = midW.add(e1.mul(s)).add(e2.mul(tv))
+  const dW = normalize(g.sub(u.lightPos))
+  const oL = toL(g.sub(dW.mul(3)).sub(c.origin)).toVar(), dL = toL(dW).toVar()
+
+  const vPid = varyingProperty('float', 'cPid'), vTrans = varyingProperty('float', 'cTrans')
+  const vSrc = varying(vec2(s, tv))
+
+  m.positionNode = Fn(() => {
+    // la misma ondulación y estrías de la superficie que usa el material: es lo que concentra la luz en filamentos
+    const bend = (n, p) => normalize(n.add(vec3(
+      mx_noise_float(p.mul(5.5).add(c.seed)), mx_noise_float(p.mul(5.5).add(c.seed.add(17))).add(sin(p.y.mul(140)).mul(0.5)), mx_noise_float(p.mul(5.5).add(c.seed.add(41))),
+    ).mul(u.wobble)))
+    // entrada
+    const hin = enterHit(c.planes, oL, dL)
+    const hout0 = exitHit(c.planes, oL, dL)
+    const ok = hin.t.lessThan(hout0.t).and(hin.t.greaterThan(0)).and(hin.idx.lessThan(11.5)).toVar()
+    const p1 = oL.add(dL.mul(hin.t)).toVar()
+    const n1 = bend(hin.n, p1).toVar()
+    const F1 = fresnel(max(dot(n1, dL).negate(), 0), float(1).div(ior))
+    const dIn = refract(dL, n1, float(1).div(ior)).toVar()
+    // primer tramo interior
+    const o2 = p1.sub(hin.n.mul(2e-4)).toVar()
+    const h2 = exitHit(c.planes, o2, dIn)
+    const q = o2.add(dIn.mul(h2.t)).toVar()
+    const dOut = refract(dIn, bend(h2.n, q).negate(), ior).toVar()
+    const len = h2.t.toVar()
+    const F2 = fresnel(max(dot(h2.n, dIn), 0), ior).toVar()
+    const pid = hin.idx.add(h2.idx.mul(13)).toVar()
+    ok.assign(ok.and(h2.idx.lessThan(11.5)))
+    // reflexión interna total: un rebote más
+    If(dot(dOut, dOut).lessThan(0.5), () => {
+      const dIn2 = reflect(dIn, h2.n).toVar()
+      const o3 = q.sub(h2.n.mul(2e-4)).toVar()
+      const h3 = exitHit(c.planes, o3, dIn2)
+      q.assign(o3.add(dIn2.mul(h3.t)))
+      dOut.assign(refract(dIn2, bend(h3.n, q).negate(), ior))
+      len.addAssign(h3.t)
+      F2.assign(fresnel(max(dot(h3.n, dIn2), 0), ior))
+      pid.addAssign(h3.idx.add(1).mul(169))
+      ok.assign(ok.and(h3.idx.lessThan(11.5)))
+    })
+    const qW = toW(q).add(c.origin).toVar()
+    const oW = toW(dOut).toVar()
+    ok.assign(ok.and(dot(dOut, dOut).greaterThan(0.5)).and(oW.y.lessThan(-0.03)))
+    const land = qW.xz.add(oW.xz.mul(qW.y.sub(FLOOR_Y).div(max(oW.y.negate(), 0.03))))
+    const sig = log(max([c.color.x, c.color.y, c.color.z][ch], 0.02)).negate().mul(crystalUniforms.absorption).div(c.radius.mul(5))
+    const trans = float(1).sub(F1).mul(float(1).sub(F2)).mul(exp(sig.mul(len).negate()))
+    vPid.assign(select(ok, pid, float(9000)))
+    vTrans.assign(trans)
+    return select(ok, vec3(land.x, FLOOR_Y, land.y), vec3(0, -40, 0))
+  })()
+
+  m.colorNode = Fn(() => {
+    // un pid fraccionario = triángulo entre dos caminos distintos del rayo
+    Discard(abs(vPid.sub(round(vPid))).greaterThan(0.01).or(vPid.greaterThan(8000)))
+    const sa = abs(dFdx(vSrc).x.mul(dFdy(vSrc).y).sub(dFdx(vSrc).y.mul(dFdy(vSrc).x)))
+    const p = positionWorld.xz
+    const la = abs(dFdx(p).x.mul(dFdy(p).y).sub(dFdx(p).y.mul(dFdy(p).x)))
+    const E = min(sa.div(max(la, 1e-9)), u.maxE)
+    const mask = vec3(ch === 0 ? 1 : 0, ch === 1 ? 1 : 0, ch === 2 ? 1 : 0)
+    return mask.mul(u.color).mul(E).mul(vTrans).mul(u.gain)
+  })()
+  return m
+}
+
+const R = FLAT_RADIUS + 0.7 // semilado de la zona del suelo que recibe cáusticas
+
+export function createCaustics({ renderer, lights, size = 1024 }) {
+  const cam = new THREE.OrthographicCamera(-R, R, R, -R, 0.1, 20)
+  cam.position.set(0, 10, 0)
+  cam.up.set(0, 0, -1)
+  cam.lookAt(0, 0, 0)
+  cam.updateMatrixWorld()
+
+  // una textura de fotones por luz. Luces y cristales son estáticos: se trazan una vez y el decal sólo las
+  // modula (el parpadeo del fuego es una ganancia), así que el coste por frame es el de un quad.
+  const sets = lights.map(({ lightPos, color, gain = 1, maxE = 40, res = 96, count = 14, dispersionScale = 1, wobble = 0.07 }) => {
+    const u = { lightPos: uniform(lightPos), color: uniform(color), gain: uniform(1), maxE: uniform(maxE), wobble: uniform(wobble), dispersionScale }
+    const scene = new THREE.Scene()
+    scene.background = new THREE.Color(0x000000)
+    const geometry = new THREE.PlaneGeometry(1, 1, res - 1, res - 1)
+    for (let ch = 0; ch < 3; ch++) {
+      const mesh = new THREE.InstancedMesh(geometry, makeMaterial(ch, u), Math.min(count, CRYSTALS.length))
+      mesh.frustumCulled = false
+      scene.add(mesh)
+    }
+    const rt = new THREE.RenderTarget(size, size, { type: THREE.HalfFloatType, depthBuffer: false, generateMipmaps: false })
+    return { u, scene, rt, strength: uniform(gain) }
+  })
+
+  // decal: las texturas de fotones sobre el suelo, con un filtro de 9 muestras para quitar el grano
+  const m = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending })
+  m.colorNode = Fn(() => {
+    const p = positionWorld.xz
+    const uvc = vec2(p.x.div(2 * R).add(0.5), p.y.div(2 * R).add(0.5))
+    const e = 1.4 / size
+    const sum = vec3(0).toVar()
+    for (const set of sets) {
+      const tex = texture(set.rt.texture)
+      for (const [dx, dy, w] of [[0, 0, 4], [1, 0, 2], [-1, 0, 2], [0, 1, 2], [0, -1, 2], [1, 1, 1], [-1, 1, 1], [1, -1, 1], [-1, -1, 1]]) {
+        sum.addAssign(tex.sample(uvc.add(vec2(dx * e, dy * e))).rgb.mul(set.strength).mul(w / 16))
+      }
+    }
+    const range = smoothstep(FLAT_RADIUS + 0.5, FLAT_RADIUS - 0.5, length(p))
+    return sum.mul(range).mul(depthFade(0.0, 0.06))
+  })()
+  const decal = new THREE.Mesh(new THREE.PlaneGeometry(2 * R, 2 * R), m)
+  decal.rotation.x = -Math.PI / 2
+  decal.position.y = FLOOR_Y
+  decal.layers.set(OVERLAY_LAYER)
+
+  function bake() {
+    const prev = renderer.getRenderTarget()
+    for (const set of sets) { renderer.setRenderTarget(set.rt); renderer.render(set.scene, cam) }
+    renderer.setRenderTarget(prev)
+  }
+  return { decal, bake, sets }
+}

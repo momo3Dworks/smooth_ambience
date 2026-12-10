@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Amazing Cave Crystals — WebGPU</title>
+    <style>
+      html, body, #root { margin: 0; height: 100%; background: #000; overflow: hidden; }
+      #loader { position: fixed; inset: 0; display: grid; place-items: center; background: #000; color: #9a8f80;
+        font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .25em; text-transform: uppercase;
+        transition: opacity 1.6s ease; z-index: 10; pointer-events: none; }
+      #loader.done { opacity: 0; }
+      #hud { position: fixed; left: 10px; bottom: 8px; color: #6d655a; font: 11px ui-monospace, Consolas, monospace; z-index: 5; pointer-events: none; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <div id="loader">entrando a la cueva…</div>
+    <div id="hud"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
